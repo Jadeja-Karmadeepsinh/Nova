@@ -13,6 +13,7 @@
     "@clerk/nextjs": "^7.12.2",
     "@shadcn/react": "^0.3.1",
     "@tanstack/react-query": "^5.108.6",
+    "border-beam": "^1.4.1",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
     "cn": "^0.5.2",
