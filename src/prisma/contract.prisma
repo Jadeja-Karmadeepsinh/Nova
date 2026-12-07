@@ -1,0 +1,14 @@
+// use prisma-8
+
+model Test {
+  id        Uuid               @id @onCreate(uuid(7))
+  name      String
+  createdAt DateTime           @default(now()) @onCreate(now())
+  updatedAt temporal.UpdatedAt
+}
+
+model Newer {
+  // Fields
+  id Uuid @id @onCreate(uuid(7))
+  name String
+}
