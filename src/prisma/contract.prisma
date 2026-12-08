@@ -1,14 +1,66 @@
 // use prisma-8
 
-model Test {
+model User {
   id        Uuid               @id @onCreate(uuid(7))
-  name      String
+  clerkId   String             @unique
+  email     String?            @unique
+  firstName String?
+  lastName  String?
+  name      String?
+  imageUrl  String?
   createdAt DateTime           @default(now()) @onCreate(now())
   updatedAt temporal.UpdatedAt
+
+  projects  Project[]
+
+  @@map("users")
 }
 
-model Newer {
-  // Fields
-  id Uuid @id @onCreate(uuid(7))
-  name String
+model Project {
+  id        Uuid               @id @onCreate(uuid(7))
+  name      String
+  userId    Uuid
+  user      User               @relation(fields: [userId], references: [id])
+  createdAt DateTime           @default(now()) @onCreate(now())
+  updatedAt temporal.UpdatedAt
+
+  messages  Message[]
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+}
+
+enum MessageType {
+  RESULT
+  ERROR
+}
+
+model Message {
+  id        Uuid               @id @onCreate(uuid(7))
+  content   String
+  role      MessageRole
+  type      MessageType
+
+  createdAt DateTime           @default(now()) @onCreate(now())
+  updatedAt temporal.UpdatedAt
+
+  projectId Uuid
+  project   Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  fragments Fragment?
+}
+
+model Fragment {
+  id         Uuid                 @id @onCreate(uuid(7))
+  messageId  Uuid                 @unique
+  message    Message              @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  sandboxUrl String
+  title      String
+  files      Json(storage: jsonb)
+
+  createdAt  DateTime             @default(now()) @onCreate(now())
+  updatedAt  temporal.UpdatedAt
 }

@@ -17,11 +17,11 @@ function createDb() {
 }
 
 const globalForDb = globalThis as unknown as {
-    db: ReturnType<typeof createDb> | undefined
+    prisma: ReturnType<typeof createDb> | undefined
 }
 
-export const db = globalForDb.db ?? createDb();
+export const prisma = globalForDb.prisma ?? createDb();
 
 if (process.env.NODE_ENV !== "production") {
-    globalForDb.db = db;
+    globalForDb.prisma = prisma;
 }
