@@ -2,14 +2,10 @@
 
 import { getCurrentUser } from "@/features/auth/actions/index";
 import { inngest } from "@/features/inngest/client";
-import { prisma } from "@/lib/db";
+import { MessageRole, MessageType, prisma } from "@/lib/db";
 import { generateSlug } from "random-word-slugs";
 
-const MessageRole = prisma.enums.public.MessageRole.members;
-export type MessageRole = (typeof MessageRole)[keyof typeof MessageRole];
-
-const MessageType = prisma.enums.public.MessageType.members;
-export type MessageType = (typeof MessageType)[keyof typeof MessageType];
+export type { MessageRole, MessageType };
 
 export const createProject = async (value: string) => {
     const user = await getCurrentUser();
@@ -32,7 +28,13 @@ export const createProject = async (value: string) => {
                 }),
         });
 
-        // TODO: Send the project to the inngest 
+        await inngest.send({
+            name: "code-agent/run",
+            data: {
+                value,
+                projectId: project.id,
+            },
+        });
 
         return project;
     } catch (error) {

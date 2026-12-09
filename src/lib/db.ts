@@ -25,3 +25,10 @@ export const prisma = globalForDb.prisma ?? createDb();
 if (process.env.NODE_ENV !== "production") {
     globalForDb.prisma = prisma;
 }
+
+//TODO: learn about this
+export const MessageRole = prisma.enums.public.MessageRole.members;
+export type MessageRole = (typeof MessageRole)[keyof typeof MessageRole];
+
+export const MessageType = prisma.enums.public.MessageType.members;
+export type MessageType = (typeof MessageType)[keyof typeof MessageType];
