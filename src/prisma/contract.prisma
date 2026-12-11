@@ -1,5 +1,4 @@
 // use prisma-8
-
 model User {
   id        Uuid               @id @onCreate(uuid(7))
   clerkId   String             @unique
@@ -53,14 +52,15 @@ model Message {
 }
 
 model Fragment {
-  id         Uuid                 @id @onCreate(uuid(7))
-  messageId  Uuid                 @unique
-  message    Message              @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  id                 Uuid                 @id @onCreate(uuid(7))
+  messageId          Uuid                 @unique
+  message            Message              @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
-  sandboxUrl String
-  title      String
-  files      Json(storage: jsonb)
+  sandboxUrl         String
+  trafficAccessToken String?
+  title              String
+  files              Json(storage: jsonb)
 
-  createdAt  DateTime             @default(now()) @onCreate(now())
-  updatedAt  temporal.UpdatedAt
+  createdAt          DateTime             @default(now()) @onCreate(now())
+  updatedAt          temporal.UpdatedAt
 }

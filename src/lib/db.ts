@@ -1,7 +1,8 @@
 import 'dotenv/config';
 import postgres from '@prisma/orm-postgres/runtime';
 import { contractFromJson } from '@prisma/orm-postgres/static';
-import type { Contract } from '../prisma/contract';
+import type { Contract, Models } from '../prisma/contract';
+import type { Scalars } from '@prisma/orm-postgres/family-contract/types';
 import contractJson from '../prisma/contract.json' with { type: 'json' };
 
 export const contract = contractFromJson<Contract>(contractJson);
@@ -27,8 +28,6 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 //TODO: learn about this
-export const MessageRole = prisma.enums.public.MessageRole.members;
-export type MessageRole = (typeof MessageRole)[keyof typeof MessageRole];
+export { MessageRole, MessageType } from './enums';
 
-export const MessageType = prisma.enums.public.MessageType.members;
-export type MessageType = (typeof MessageType)[keyof typeof MessageType];
+export type Fragment = Scalars<Models.public_Fragment>;

@@ -311,10 +311,121 @@ import { z } from "zod";
 import {
   agentOutputText,
   captureTaskSummary,
-  connectSandbox,
 } from "./utils";
 
-//TODO: learn about all this
+// ==================================================
+// SANDBOX CONNECTION CACHE
+// ==================================================
+
+type SandboxInstance = InstanceType<typeof Sandbox>;
+
+type SandboxCacheEntry = {
+  promise: Promise<SandboxInstance>;
+  expiresAt: number;
+};
+
+type Nova0Global = typeof globalThis & {
+  __nova0SandboxCache?: Map<string, SandboxCacheEntry>;
+};
+
+const nova0Global = globalThis as Nova0Global;
+
+const sandboxCache =
+  (nova0Global.__nova0SandboxCache ??=
+    new Map<string, SandboxCacheEntry>());
+
+const SANDBOX_CACHE_TTL = 55 * 60 * 1000;
+const CONNECTION_FAILURE_COOLDOWN = 30 * 1000;
+
+function rememberSandbox(sandbox: SandboxInstance): void {
+  const now = Date.now();
+
+  for (const [id, entry] of sandboxCache.entries()) {
+    if (entry.expiresAt <= now) {
+      sandboxCache.delete(id);
+    }
+  }
+
+  sandboxCache.set(sandbox.sandboxId, {
+    promise: Promise.resolve(sandbox),
+    expiresAt: now + SANDBOX_CACHE_TTL,
+  });
+
+  console.log("[Nova0] Cached created sandbox:", {
+    sandboxId: sandbox.sandboxId,
+  });
+}
+
+async function getSandboxInstance(
+  sandboxId: string
+): Promise<SandboxInstance> {
+  const now = Date.now();
+  const cached = sandboxCache.get(sandboxId);
+
+  // Reuse the instance returned by Sandbox.create().
+  if (cached && cached.expiresAt > now) {
+    console.log("[Nova0] Reusing cached sandbox connection:", {
+      sandboxId,
+    });
+
+    return cached.promise;
+  }
+
+  if (cached) {
+    sandboxCache.delete(sandboxId);
+  }
+
+  // Fallback for cases where the Node.js process restarted.
+  // Only one connection attempt is made, with SDK retries disabled.
+  console.warn("[Nova0] No cached connection. Connecting once:", {
+    sandboxId,
+  });
+
+  const entry: SandboxCacheEntry = {
+    promise: Sandbox.connect(sandboxId, {
+      requestTimeoutMs: 30_000,
+      retries: 0,
+    }),
+    expiresAt: now + CONNECTION_FAILURE_COOLDOWN,
+  };
+
+  sandboxCache.set(sandboxId, entry);
+
+  try {
+    const connectedSandbox = await entry.promise;
+
+    entry.expiresAt = Date.now() + SANDBOX_CACHE_TTL;
+
+    console.log("[Nova0] Sandbox fallback connection succeeded:", {
+      sandboxId,
+    });
+
+    return connectedSandbox;
+  } catch (error) {
+    entry.expiresAt =
+      Date.now() + CONNECTION_FAILURE_COOLDOWN;
+
+    console.error("[Nova0] Sandbox connection failed:", {
+      sandboxId,
+      error:
+        error instanceof Error
+          ? error.message
+          : String(error),
+    });
+
+    throw error;
+  }
+}
+
+// ==================================================
+// GENERAL HELPERS
+// ==================================================
+
+const delay = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const MAX_TERMINAL_OUTPUT = 12_000;
+
 // State maintained by the coding agent.
 export interface CodeAgentState {
   sandboxId: string;
@@ -322,7 +433,23 @@ export interface CodeAgentState {
   files: Record<string, string>;
 }
 
-// Simple test Inngest function.
+// Preview verification result.
+type PreviewCheckResult =
+  | {
+      ok: true;
+      url: string;
+      trafficAccessToken: string;
+      status: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+// ==================================================
+// SIMPLE TEST INNGEST FUNCTION
+// ==================================================
+
 export const processTask = inngest.createFunction(
   {
     id: "process-task",
@@ -330,6 +457,7 @@ export const processTask = inngest.createFunction(
       event: "app/task.created",
     },
   },
+
   async ({ event, step }) => {
     const result = await step.run("handle-task", async () => {
       return {
@@ -347,7 +475,10 @@ export const processTask = inngest.createFunction(
   }
 );
 
-// Main AI coding agent.
+// ==================================================
+// MAIN AI CODING AGENT
+// ==================================================
+
 export const codeAgentFunction = inngest.createFunction(
   {
     id: "code-agent",
@@ -361,16 +492,51 @@ export const codeAgentFunction = inngest.createFunction(
     // 1. CREATE SANDBOX
     // --------------------------------------------------
 
-    const sandboxId = await step.run("get-sandbox-id", async () => {
-      const sandbox = await Sandbox.create(
-        "tpl_28f3dedbac884b6bae423cb27e1379de"
+    const sandboxId = await step.run(
+      "get-sandbox-id",
+      async () => {
+        const createdSandbox = await Sandbox.create(
+          "tpl_28f3dedbac884b6bae423cb27e1379de",
+          {
+            timeoutMs: 60 * 60 * 1000,
+            requestTimeoutMs: 30_000,
+            retries: 0,
+          }
+        );
+
+        // Cache the original connected instance before returning
+        // the serializable ID to Inngest.
+        rememberSandbox(createdSandbox);
+
+        console.log("[Nova0] Sandbox created:", {
+          sandboxId: createdSandbox.sandboxId,
+          hasTrafficAccessToken: Boolean(
+            createdSandbox.trafficAccessToken
+          ),
+        });
+
+        return createdSandbox.sandboxId;
+      }
+    );
+
+    const sandbox = await getSandboxInstance(sandboxId);
+
+    const initialTrafficAccessToken = sandbox.trafficAccessToken;
+
+    if (!initialTrafficAccessToken) {
+      throw new Error(
+        "SandBase did not return a traffic access token."
       );
+    }
 
-      return sandbox.sandboxId;
+    // This is now definitely a string, not string | undefined.
+    const trafficAccessToken: string =
+      initialTrafficAccessToken;
+
+    console.log("[Nova0] Sandbox ready:", {
+      sandboxId,
+      hasTrafficAccessToken: true,
     });
-
-    // Connect once and reuse this connection.
-    const sandbox = await connectSandbox(sandboxId);
 
     // --------------------------------------------------
     // 2. GET PREVIOUS CONVERSATION MESSAGES
@@ -383,10 +549,9 @@ export const codeAgentFunction = inngest.createFunction(
           .where({
             projectId: event.data.projectId,
           })
-          .orderBy((m) => m.createdAt.asc())
+          .orderBy((message) => message.createdAt.asc())
           .all();
 
-        // Only send the latest 8 messages to the AI.
         return messages.slice(-8).map((message) => ({
           type: "text" as const,
 
@@ -442,7 +607,6 @@ export const codeAgentFunction = inngest.createFunction(
 
     const nextToolStepId = (prefix: string) => {
       toolStepCounter += 1;
-
       return `${prefix}-${toolStepCounter}`;
     };
 
@@ -453,7 +617,7 @@ export const codeAgentFunction = inngest.createFunction(
     const codeAgent = createAgent({
       name: "code-agent",
 
-      description: "An expert coding agent",
+      description: "An expert software engineer building applications",
 
       system: PROMPT,
 
@@ -467,13 +631,43 @@ export const codeAgentFunction = inngest.createFunction(
         createTool({
           name: "terminal",
 
-          description: "Use the terminal to run commands in the sandbox.",
+          description:
+            "Use the terminal to inspect files and run necessary commands. " +
+            "Do not run full TypeScript/build checks or start the dev server.",
 
           parameters: z.object({
             command: z.string(),
           }),
 
           handler: async ({ command }, { step }) => {
+            // Avoid commands that repeatedly consume significant
+            // sandbox memory while Next.js is already running.
+            const normalizedCommand = command
+              .replace(/\s+/g, " ")
+              .toLowerCase();
+
+            const expensiveCommand =
+              /\btsc(?:\.js)?\b/.test(normalizedCommand) ||
+              /\b(?:bunx|npx)\s+tsc\b/.test(normalizedCommand) ||
+              /\bnext\s+build\b/.test(normalizedCommand) ||
+              /\b(?:npm|pnpm|bun)\s+run\s+(?:build|typecheck|type-check)\b/.test(
+                normalizedCommand
+              ) ||
+              /\b(?:next|npm|pnpm|bun)\s+(?:run\s+)?dev\b/.test(
+                normalizedCommand
+              ) ||
+              /\b(?:curl|wget)\b.*(?:localhost|127\.0\.0\.1).*3000/.test(
+                normalizedCommand
+              );
+
+            if (expensiveCommand) {
+              return [
+                "This command was skipped to protect the sandbox's memory.",
+                "Do not run full TypeScript/build checks or dev-server checks.",
+                "Nova0's orchestration layer handles preview startup and verification.",
+              ].join(" ");
+            }
+
             return (
               (await step?.run(
                 nextToolStepId("terminal"),
@@ -484,27 +678,71 @@ export const codeAgentFunction = inngest.createFunction(
                   };
 
                   try {
-                    const result = await sandbox.commands.run(command, {
-                      onStdout(data) {
-                        buffers.stdout += data;
-                      },
+                    const result = await sandbox.commands.run(
+                      command,
+                      {
+                        timeoutMs: 30_000,
 
-                      onStderr(data) {
-                        buffers.stderr += data;
-                      },
-                    });
+                        onStdout(data) {
+                          const remaining =
+                            MAX_TERMINAL_OUTPUT -
+                            buffers.stdout.length;
 
-                    return [result.stdout, result.stderr]
+                          if (remaining > 0) {
+                            buffers.stdout += data.slice(
+                              0,
+                              remaining
+                            );
+                          }
+                        },
+
+                        onStderr(data) {
+                          const remaining =
+                            MAX_TERMINAL_OUTPUT -
+                            buffers.stderr.length;
+
+                          if (remaining > 0) {
+                            buffers.stderr += data.slice(
+                              0,
+                              remaining
+                            );
+                          }
+                        },
+                      }
+                    );
+
+                    const stdout =
+                      buffers.stdout || result.stdout || "";
+
+                    const stderr =
+                      buffers.stderr || result.stderr || "";
+
+                    const output = [
+                      stdout,
+                      stderr,
+                    ]
                       .filter(Boolean)
                       .join("\n");
+
+                    return output.length > MAX_TERMINAL_OUTPUT
+                      ? `${output.slice(0, MAX_TERMINAL_OUTPUT)}\n[Output truncated]`
+                      : output || "Command completed successfully.";
                   } catch (error) {
-                    console.error("Terminal command failed:", error);
+                    console.error(
+                      "[Nova0] Terminal command failed:",
+                      error instanceof Error
+                        ? error.message
+                        : error
+                    );
 
                     return [
-                      `Command failed: ${error}`,
-                      `stdout: ${buffers.stdout}`,
-                      `stderr: ${buffers.stderr}`,
-                    ].join("\n");
+                      `Command failed: ${error instanceof Error ? error.message : String(error)}`,
+                      buffers.stdout,
+                      buffers.stderr,
+                    ]
+                      .filter(Boolean)
+                      .join("\n")
+                      .slice(0, MAX_TERMINAL_OUTPUT);
                   }
                 }
               )) ?? "Terminal tool could not execute."
@@ -525,7 +763,6 @@ export const codeAgentFunction = inngest.createFunction(
 
           parameters: z.object({
             path: z.string(),
-
             content: z.string(),
           }),
 
@@ -547,11 +784,15 @@ export const codeAgentFunction = inngest.createFunction(
                     message: `Successfully created/updated ${path}`,
                   };
                 } catch (error) {
-                  console.error("File write failed:", error);
+                  console.error("[Nova0] File write failed:", error);
 
                   return {
                     success: false,
-                    message: `Failed to write ${path}: ${error}`,
+                    message: `Failed to write ${path}: ${
+                      error instanceof Error
+                        ? error.message
+                        : String(error)
+                    }`,
                   };
                 }
               }
@@ -561,7 +802,11 @@ export const codeAgentFunction = inngest.createFunction(
               return "File writing tool could not execute.";
             }
 
-            if ("files" in writeResult && writeResult.success && network) {
+            if (
+              "files" in writeResult &&
+              writeResult.success &&
+              network
+            ) {
               network.state.data.files = writeResult.files;
             }
 
@@ -605,9 +850,16 @@ export const codeAgentFunction = inngest.createFunction(
 
                     return JSON.stringify(contents);
                   } catch (error) {
-                    console.error("File reading failed:", error);
+                    console.error(
+                      "[Nova0] File reading failed:",
+                      error
+                    );
 
-                    return `Error reading files: ${error}`;
+                    return `Error reading files: ${
+                      error instanceof Error
+                        ? error.message
+                        : String(error)
+                    }`;
                   }
                 }
               )) ?? "File reading tool could not execute."
@@ -622,8 +874,7 @@ export const codeAgentFunction = inngest.createFunction(
 
       lifecycle: {
         onResponse: async ({ result, network }) => {
-          console.log("Agent response:", result);
-
+          // Do not log the full agent result/history. It can be huge.
           captureTaskSummary(result, network);
 
           return result;
@@ -645,13 +896,10 @@ export const codeAgentFunction = inngest.createFunction(
       router: async ({ network }) => {
         const summary = network.state.data.summary;
 
-        // Stop the coding agent once it has generated
-        // the task summary.
         if (summary) {
           return;
         }
 
-        // Otherwise, continue using the coding agent.
         return codeAgent;
       },
     });
@@ -664,13 +912,19 @@ export const codeAgentFunction = inngest.createFunction(
       state,
     });
 
-    console.log("Final agent result:", result);
-
-    const rawSummary = result.state.data.summary?.trim() ?? "";
+    const rawSummary =
+      result.state.data.summary?.trim() ?? "";
 
     const files = result.state.data.files ?? {};
 
     const generatedFilePaths = Object.keys(files);
+
+    console.log("[Nova0] Coding agent finished:", {
+      sandboxId,
+      generatedFileCount: generatedFilePaths.length,
+      generatedFilePaths,
+      hasExplicitSummary: Boolean(rawSummary),
+    });
 
     // --------------------------------------------------
     // 10. CREATE A SUMMARY EVEN IF THE MODEL FORGETS
@@ -690,10 +944,6 @@ export const codeAgentFunction = inngest.createFunction(
             `The coding agent could not complete this request: "${event.data.value}".`,
             "It did not generate any files or return a completion summary.",
           ].join(" "));
-
-    console.log("Raw agent summary:", rawSummary);
-    console.log("Final summary:", summary);
-    console.log("Generated files:", files);
 
     // --------------------------------------------------
     // 11. CREATE TEXT GENERATION AGENTS
@@ -720,9 +970,10 @@ export const codeAgentFunction = inngest.createFunction(
     // 12. GENERATE TITLE AND USER RESPONSE
     // --------------------------------------------------
 
-    // Give the title generator both the original request
-    // and the implementation summary.
-    const titleInput = `User request: ${event.data.value} Implementation summary: ${summary} Generate a short title for this task.`;
+    const titleInput =
+      `User request: ${event.data.value} ` +
+      `Implementation summary: ${summary} ` +
+      "Generate a short title for this task.";
 
     const [
       { output: fragmentTitleOutput },
@@ -733,7 +984,6 @@ export const codeAgentFunction = inngest.createFunction(
       responseGenerator.run(summary, { step }),
     ]);
 
-    // Extract and clean the generated title.
     const generatedTitle = agentOutputText(
       fragmentTitleOutput,
       ""
@@ -742,14 +992,12 @@ export const codeAgentFunction = inngest.createFunction(
       .replace(/^["']|["']$/g, "")
       .replace(/\s+/g, " ");
 
-    // Reject useless model responses.
     const invalidTitle =
       !generatedTitle ||
       /please provide|code task|cannot generate|no task|untitled/i.test(
         generatedTitle
       );
 
-    // Deterministic fallback title from the original request.
     const fallbackTitle =
       String(event.data.value ?? "")
         .replace(/[^\p{L}\p{N}\s]/gu, " ")
@@ -766,44 +1014,422 @@ export const codeAgentFunction = inngest.createFunction(
       invalidTitle ? fallbackTitle : generatedTitle
     ).slice(0, 80);
 
-    // Generate the response shown to the user.
     const responseText = agentOutputText(
       responseOutput,
       "Your requested files have been generated. Check the preview and verify the implementation."
     ).trim();
 
-    console.log("Generated title:", fragmentTitle);
-    console.log("Generated response:", responseText);
+    console.log("[Nova0] Generated result:", {
+      title: fragmentTitle,
+      generatedFileCount: generatedFilePaths.length,
+    });
 
     // --------------------------------------------------
-    // 13. CHECK WHETHER GENERATION SUCCEEDED
+    // 13. ENSURE THE PREVIEW SERVER IS RUNNING
     // --------------------------------------------------
 
-    // A missing explicit summary does not automatically
-    // mean failure if the agent actually generated files.
-    const isError = generatedFilePaths.length === 0;
+    let previewResult: PreviewCheckResult = {
+      ok: false,
+      error: "No files were generated.",
+    };
+
+    if (generatedFilePaths.length > 0) {
+      previewResult = await step.run(
+        "ensure-preview-ready-v2",
+        async (): Promise<PreviewCheckResult> => {
+          try {
+            // ------------------------------------------
+            // 13A. PORT PROBE
+            // ------------------------------------------
+
+            // IMPORTANT:
+            // This command ALWAYS exits with status 0.
+            // A closed port is a normal condition, not a command failure.
+            //
+            // The old implementation exited with status 1 when the
+            // port was closed. E2B commands.run() throws on non-zero
+            // exits, so the code never reached the server-start section.
+
+            const portProbeCommand = `
+              bun -e '
+                const net = require("node:net");
+
+                const socket = net.createConnection({
+                  host: "127.0.0.1",
+                  port: 3000
+                });
+
+                let finished = false;
+
+                function finish(message) {
+                  if (finished) return;
+
+                  finished = true;
+                  console.log(message);
+                  socket.destroy();
+                }
+
+                socket.setTimeout(1200);
+
+                socket.once("connect", () => {
+                  finish("PORT_3000_OPEN");
+                });
+
+                socket.once("error", () => {
+                  finish("PORT_3000_CLOSED");
+                });
+
+                socket.once("timeout", () => {
+                  finish("PORT_3000_CLOSED");
+                });
+              '
+            `;
+
+            const initialProbe = await sandbox.commands.run(
+              portProbeCommand,
+              {
+                cwd: "/home/user",
+                timeoutMs: 5000,
+              }
+            );
+
+            const portAlreadyOpen =
+              initialProbe.stdout.includes("PORT_3000_OPEN");
+
+            const portProbeSucceeded =
+              portAlreadyOpen ||
+              initialProbe.stdout.includes("PORT_3000_CLOSED");
+
+            if (!portProbeSucceeded) {
+              throw new Error(
+                [
+                  "Could not determine whether port 3000 is open.",
+                  initialProbe.stdout,
+                  initialProbe.stderr,
+                ]
+                  .filter(Boolean)
+                  .join("\n")
+              );
+            }
+
+            // ------------------------------------------
+            // 13B. START NEXT.JS ONLY WHEN PORT IS CLOSED
+            // ------------------------------------------
+
+            if (!portAlreadyOpen) {
+              console.log(
+                "[Nova0 Preview] Port 3000 is closed. Starting Next.js..."
+              );
+
+              await sandbox.commands.run(
+                "bun --bun run dev --turbo --hostname 0.0.0.0 > /tmp/nova0-next.log 2>&1",
+                {
+                  cwd: "/home/user",
+                  background: true,
+                  timeoutMs: 0,
+                }
+              );
+            } else {
+              console.log(
+                "[Nova0 Preview] Existing server is listening on port 3000."
+              );
+            }
+
+            // ------------------------------------------
+            // 13C. WAIT FOR PORT 3000
+            // ------------------------------------------
+
+            // Use ONE Bun process for the entire wait.
+            // Do not launch a new Bun process every second.
+            //
+            // This script also ALWAYS exits successfully.
+            // The result is communicated through PORT_3000_READY
+            // or PORT_3000_NOT_READY.
+
+            const waitForPortCommand = `
+              bun -e '
+                const net = require("node:net");
+
+                const deadline = Date.now() + 60000;
+                let finished = false;
+
+                function finish(message) {
+                  if (finished) return;
+
+                  finished = true;
+                  console.log(message);
+                }
+
+                function probe() {
+                  if (finished) return;
+
+                  let settled = false;
+
+                  const socket = net.createConnection({
+                    host: "127.0.0.1",
+                    port: 3000
+                  });
+
+                  socket.setTimeout(1200);
+
+                  function retry() {
+                    if (settled || finished) return;
+
+                    settled = true;
+                    socket.destroy();
+
+                    if (Date.now() >= deadline) {
+                      finish("PORT_3000_NOT_READY");
+                      return;
+                    }
+
+                    setTimeout(probe, 500);
+                  }
+
+                  socket.once("connect", () => {
+                    if (settled || finished) return;
+
+                    settled = true;
+                    socket.destroy();
+
+                    finish("PORT_3000_READY");
+                  });
+
+                  socket.once("error", retry);
+                  socket.once("timeout", retry);
+                }
+
+                probe();
+              '
+            `;
+
+            const readiness = await sandbox.commands.run(
+              waitForPortCommand,
+              {
+                cwd: "/home/user",
+                timeoutMs: 70_000,
+              }
+            );
+
+            const portReady =
+              readiness.stdout.includes("PORT_3000_READY");
+
+            if (!portReady) {
+              // Collect useful Next.js logs rather than returning
+              // only the generic "exit status 1" message.
+              const serverLogs = await sandbox.commands.run(
+                "tail -n 80 /tmp/nova0-next.log 2>/dev/null || true",
+                {
+                  cwd: "/home/user",
+                  timeoutMs: 5000,
+                }
+              );
+
+              throw new Error(
+                [
+                  "Next.js did not start listening on port 3000 within 60 seconds.",
+                  "Port check:",
+                  readiness.stdout,
+                  "Next.js stdout:",
+                  serverLogs.stdout,
+                  "Next.js stderr:",
+                  serverLogs.stderr,
+                ]
+                  .filter(Boolean)
+                  .join("\n")
+              );
+            }
+
+            console.log(
+              "[Nova0 Preview] Port 3000 is listening. Testing SandBase's external gateway..."
+            );
+
+            // ------------------------------------------
+            // 13D. VERIFY SANDBASE EXTERNAL PREVIEW
+            // ------------------------------------------
+
+            const currentToken: string = trafficAccessToken;
+
+            const previewUrl = `https://${sandbox.getHost(3000)}`;
+
+            let lastFailure =
+              "No response received from SandBase.";
+
+            for (let attempt = 1; attempt <= 10; attempt++) {
+              let upstreamResponse: Response;
+
+              try {
+                upstreamResponse = await fetch(previewUrl, {
+                  method: "GET",
+
+                  headers: {
+                    "e2b-traffic-access-token": currentToken,
+                  },
+
+                  cache: "no-store",
+                  redirect: "manual",
+                  signal: AbortSignal.timeout(10_000),
+                });
+              } catch (error) {
+                lastFailure =
+                  error instanceof Error
+                    ? error.message
+                    : String(error);
+
+                console.warn(
+                  `[Nova0 Preview] Gateway check ${attempt}/10 failed:`,
+                  lastFailure
+                );
+
+                if (attempt < 10) {
+                  await delay(1500);
+                }
+
+                continue;
+              }
+
+              // A 401 means the current traffic token was rejected.
+              // Do not call Sandbox.connect() here. Reconnecting can
+              // consume more connection tokens and does not fix a
+              // port-readiness problem.
+              if (upstreamResponse.status === 401) {
+                const responseBody =
+                  await upstreamResponse.text();
+
+                throw new Error(
+                  `SandBase rejected the current traffic access token: ${responseBody.slice(0, 600)}`
+                );
+              }
+
+              // 2xx / 3xx means the gateway reached the application.
+              // A 404 also proves an HTTP server answered on this port.
+              if (
+                (upstreamResponse.status >= 200 &&
+                  upstreamResponse.status < 400) ||
+                upstreamResponse.status === 404
+              ) {
+                const verifiedStatus =
+                  upstreamResponse.status;
+
+                await upstreamResponse.body?.cancel();
+
+                console.log("[Nova0 Preview] Preview verified:", {
+                  sandboxId,
+                  host: new URL(previewUrl).hostname,
+                  status: verifiedStatus,
+                });
+
+                return {
+                  ok: true,
+                  url: previewUrl,
+                  trafficAccessToken: currentToken,
+                  status: verifiedStatus,
+                };
+              }
+
+              // 5xx can indicate the app is still compiling or
+              // the external application-port gateway is warming up.
+              if (upstreamResponse.status >= 500) {
+                const responseBody =
+                  await upstreamResponse.text();
+
+                lastFailure =
+                  `HTTP ${upstreamResponse.status}: ${responseBody.slice(0, 600)}`;
+
+                console.warn(
+                  `[Nova0 Preview] Gateway check ${attempt}/10 returned ${lastFailure}`
+                );
+
+                if (attempt < 10) {
+                  await delay(1500);
+                }
+
+                continue;
+              }
+
+              const responseBody =
+                await upstreamResponse.text();
+
+              throw new Error(
+                `SandBase preview check returned HTTP ${upstreamResponse.status}: ${responseBody.slice(0, 600)}`
+              );
+            }
+
+            // Include the server log if the external gateway never
+            // became reachable.
+            const serverLogs = await sandbox.commands.run(
+              "tail -n 80 /tmp/nova0-next.log 2>/dev/null || true",
+              {
+                cwd: "/home/user",
+                timeoutMs: 5000,
+              }
+            );
+
+            throw new Error(
+              [
+                `SandBase preview did not become reachable after 10 attempts. Last error: ${lastFailure}`,
+                "Next.js logs:",
+                serverLogs.stdout,
+                serverLogs.stderr,
+              ]
+                .filter(Boolean)
+                .join("\n")
+            );
+          } catch (error) {
+            const message =
+              error instanceof Error
+                ? error.message
+                : String(error);
+
+            console.error(
+              "[Nova0 Preview] Could not prepare preview:",
+              message
+            );
+
+            return {
+              ok: false,
+              error: message,
+            };
+          }
+        }
+      );
+    }
 
     // --------------------------------------------------
-    // 14. GET SANDBOX PREVIEW URL
+    // 14. DETERMINE FINAL GENERATION STATUS
     // --------------------------------------------------
 
-    const sandboxUrl = await step.run(
-      "get-sandbox-url",
-      async () => {
-        return `https://${sandbox.getHost(3000)}`;
-      }
-    );
+    const verifiedPreview = previewResult.ok
+      ? previewResult
+      : null;
+
+    const sandboxUrl = verifiedPreview?.url ?? null;
+
+    const previewError = verifiedPreview
+      ? null
+      : previewResult.error;
+
+    const isError =
+      generatedFilePaths.length === 0 ||
+      verifiedPreview === null;
 
     // --------------------------------------------------
     // 15. SAVE RESULT TO DATABASE
     // --------------------------------------------------
 
     await step.run("save-result", async () => {
-      if (isError) {
+      if (!verifiedPreview) {
+        const errorMessage =
+          generatedFilePaths.length === 0
+            ? "The coding agent could not generate the requested files. Please try again."
+            : `Your code files were generated, but the preview could not be started or reached: ${
+                previewError ?? "Unknown preview error."
+              }`;
+
         return prisma.orm.public.Message.create({
           projectId: event.data.projectId,
 
-          content: "Something went wrong. Please try again.",
+          content: errorMessage,
 
           role: MessageRole.ASSISTANT,
 
@@ -822,7 +1448,10 @@ export const codeAgentFunction = inngest.createFunction(
 
         fragments: (fragments) =>
           fragments.create({
-            sandboxUrl,
+            sandboxUrl: verifiedPreview.url,
+
+            trafficAccessToken:
+              verifiedPreview.trafficAccessToken,
 
             title: fragmentTitle,
 
@@ -845,6 +1474,8 @@ export const codeAgentFunction = inngest.createFunction(
       summary,
 
       isError,
+
+      previewError,
     };
   }
 );

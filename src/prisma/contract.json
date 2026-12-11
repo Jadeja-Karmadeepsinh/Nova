@@ -100,6 +100,13 @@
                   "kind": "scalar"
                 }
               },
+              "trafficAccessToken": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
               "updatedAt": {
                 "nullable": false,
                 "type": {
@@ -148,6 +155,9 @@
                 },
                 "title": {
                   "column": "title"
+                },
+                "trafficAccessToken": {
+                  "column": "trafficAccessToken"
                 },
                 "updatedAt": {
                   "column": "updatedAt"
@@ -559,6 +569,11 @@
                   "dataType": "pg/text",
                   "nullable": false
                 },
+                "trafficAccessToken": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
                 "updatedAt": {
                   "codecId": "pg/timestamptz-date@1",
                   "dataType": "pg/timestamptz",
@@ -893,7 +908,7 @@
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "9af3fe4349c8cb02de6baace56d51d431a3730b7ab3d73cabc2101de747a14e4"
+    "storageHash": "34f6f10190efa2bc591150aab6cf82abe295c880489c5e83698886a743ee56b6"
   },
   "execution": {
     "executionHash": "0f4882518aed2c364a1ee7c8eadca65996bf910909df9c5b4838e5dec1e199ed",

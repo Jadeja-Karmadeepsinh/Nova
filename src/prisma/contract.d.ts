@@ -18,7 +18,7 @@ import type {
 } from '@prisma/orm-postgres/contract-types';
 
 export type StorageHash =
-  StorageHashBase<'9af3fe4349c8cb02de6baace56d51d431a3730b7ab3d73cabc2101de747a14e4'>;
+  StorageHashBase<'34f6f10190efa2bc591150aab6cf82abe295c880489c5e83698886a743ee56b6'>;
 export type ExecutionHash =
   ExecutionHashBase<'0f4882518aed2c364a1ee7c8eadca65996bf910909df9c5b4838e5dec1e199ed'>;
 export type ProfileHash =
@@ -333,6 +333,7 @@ export namespace Models {
     messageId: FieldOutputTypes['public']['Fragment']['messageId'];
     sandboxUrl: FieldOutputTypes['public']['Fragment']['sandboxUrl'];
     title: FieldOutputTypes['public']['Fragment']['title'];
+    trafficAccessToken: FieldOutputTypes['public']['Fragment']['trafficAccessToken'];
     updatedAt: FieldOutputTypes['public']['Fragment']['updatedAt'];
     message: public_Message;
     readonly [RelationKeys]?: 'message';
@@ -439,6 +440,12 @@ type ContractBase = Omit<
                   readonly dataType: 'pg/text';
                   readonly codecId: 'pg/text@1';
                   readonly nullable: false;
+                  readonly many: false;
+                };
+                readonly trafficAccessToken: {
+                  readonly dataType: 'pg/text';
+                  readonly codecId: 'pg/text@1';
+                  readonly nullable: true;
                   readonly many: false;
                 };
                 readonly updatedAt: {
@@ -729,6 +736,10 @@ type ContractBase = Omit<
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
               };
+              readonly trafficAccessToken: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
+              };
               readonly updatedAt: {
                 readonly nullable: false;
                 readonly type: {
@@ -762,6 +773,7 @@ type ContractBase = Omit<
                 readonly messageId: { readonly column: 'messageId' };
                 readonly sandboxUrl: { readonly column: 'sandboxUrl' };
                 readonly title: { readonly column: 'title' };
+                readonly trafficAccessToken: { readonly column: 'trafficAccessToken' };
                 readonly updatedAt: { readonly column: 'updatedAt' };
               };
             };
