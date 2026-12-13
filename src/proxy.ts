@@ -20,20 +20,30 @@
 // }
 
 
-import {
-  clerkMiddleware,
-  createRouteMatcher,
-} from "@clerk/nextjs/server";
+import { clerkMiddleware } from "@clerk/nextjs/server";
 
-import { NextRequest, NextResponse } from "next/server";
+import {
+  type NextFetchEvent,
+  NextRequest,
+  NextResponse,
+} from "next/server";
 
 // Preview routes are public because the preview API verifies
 // its own HMAC signature before accessing the saved sandbox token.
-const isPublicRoute = createRouteMatcher([
-  "/sign-in(.*)",
-  "/api/inngest(.*)",
-  "/api/preview(.*)",
-]);
+function isPublicPathname(pathname: string): boolean {
+  return (
+    pathname === "/sign-in" ||
+    pathname.startsWith("/sign-in/") ||
+    pathname === "/sign-up" ||
+    pathname.startsWith("/sign-up/") ||
+    pathname === "/api/inngest" ||
+    pathname.startsWith("/api/inngest/") ||
+    pathname === "/api/preview" ||
+    pathname.startsWith("/api/preview/") ||
+    pathname === "/__clerk" ||
+    pathname.startsWith("/__clerk/")
+  );
+}
 
 type PreviewHostResult =
   | {
@@ -131,54 +141,10 @@ function getPreviewHost(
   };
 }
 
-export default clerkMiddleware(async (auth, req) => {
-  // --------------------------------------------------
-  // 1. DETECT PREVIEW HOST BEFORE CLERK AUTHENTICATION
-  // --------------------------------------------------
-
-  const previewHost = getPreviewHost(req);
-
-  if (previewHost === "invalid") {
-    return new Response("Invalid preview URL", {
-      status: 404,
-    });
-  }
-
-  if (previewHost) {
-    const rewriteUrl = req.nextUrl.clone();
-
-    const originalPath =
-      req.nextUrl.pathname === "/"
-        ? ""
-        : req.nextUrl.pathname;
-
-    // Route the preview request to the SandBase proxy.
-    rewriteUrl.pathname =
-      `/api/preview/${previewHost.compactId}/${previewHost.signature}` +
-      originalPath;
-
-    rewriteUrl.search = req.nextUrl.search;
-
-    console.log("[Nova0 Preview] Rewriting request:", {
-      hostname: req.headers.get("host"),
-      compactId: previewHost.compactId,
-      path: req.nextUrl.pathname,
-      destination: rewriteUrl.pathname,
-    });
-
-    return NextResponse.rewrite(rewriteUrl);
-  }
-
-  // --------------------------------------------------
-  // 2. NORMAL NOVA0 REQUESTS
-  // --------------------------------------------------
-
+const clerkProxy = clerkMiddleware(async (auth, req) => {
   const pathname = req.nextUrl.pathname;
 
-  // --------------------------------------------------
-  // 3. NORMAL STATIC FILES
-  // --------------------------------------------------
-
+  // Normal static files bypass Clerk auth checks.
   const isStaticFile =
     /(?:^|\/)[^/]*\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)$/i.test(
       pathname
@@ -195,16 +161,46 @@ export default clerkMiddleware(async (auth, req) => {
     return NextResponse.next();
   }
 
-  // --------------------------------------------------
-  // 4. CLERK AUTHENTICATION FOR NOVA0
-  // --------------------------------------------------
-
-  if (!isPublicRoute(req)) {
+  if (!isPublicPathname(pathname)) {
     await auth.protect();
   }
 
   return NextResponse.next();
 });
+
+export default function proxy(
+  req: NextRequest,
+  event: NextFetchEvent
+) {
+  // Handle signed preview subdomains BEFORE Clerk runs so preview traffic
+  // never triggers Clerk handshakes, auth redirects, or session cookies.
+  const previewHost = getPreviewHost(req);
+
+  if (previewHost === "invalid") {
+    return new Response("Invalid preview URL", {
+      status: 404,
+    });
+  }
+
+  if (previewHost) {
+    const rewriteUrl = req.nextUrl.clone();
+
+    const originalPath =
+      req.nextUrl.pathname === "/"
+        ? ""
+        : req.nextUrl.pathname;
+
+    rewriteUrl.pathname =
+      `/api/preview/${previewHost.compactId}/${previewHost.signature}` +
+      originalPath;
+
+    rewriteUrl.search = req.nextUrl.search;
+
+    return NextResponse.rewrite(rewriteUrl);
+  }
+
+  return clerkProxy(req, event);
+}
 
 export const config = {
   matcher: ["/:path*"],

@@ -28,13 +28,23 @@ export const createProject = async (value: string) => {
                 }),
         });
 
-        await inngest.send({
-            name: "code-agent/run",
-            data: {
-                value,
+        try {
+            await inngest.send({
+                name: "code-agent/run",
+                data: {
+                    value,
+                    projectId: project.id,
+                },
+            });
+        } catch (sendError) {
+            await prisma.orm.public.Message.create({
                 projectId: project.id,
-            },
-        });
+                content: "Failed to start background code generation job. Please ensure Inngest is running and submit a follow-up prompt.",
+                role: MessageRole.ASSISTANT,
+                type: MessageType.ERROR,
+            }).catch(() => {});
+            console.error("❌ Error enqueueing initial generation:", sendError);
+        }
 
         return project;
     } catch (error) {

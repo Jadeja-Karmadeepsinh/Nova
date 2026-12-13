@@ -7,13 +7,32 @@ import contractJson from '../prisma/contract.json' with { type: 'json' };
 
 export const contract = contractFromJson<Contract>(contractJson);
 
-function createDb() {
-    const url = process.env["DATABASE_URL"];
+function normalizePostgresUrl(rawUrl: string): string {
+    try {
+        const parsed = new URL(rawUrl);
+        const sslmode = parsed.searchParams.get("sslmode")?.toLowerCase();
+        if (
+            sslmode === "prefer" ||
+            sslmode === "require" ||
+            sslmode === "verify-ca"
+        ) {
+            parsed.searchParams.set("sslmode", "verify-full");
+            return parsed.toString();
+        }
+        return rawUrl;
+    } catch {
+        return rawUrl;
+    }
+}
 
-    if(!url) {
+function createDb() {
+    const rawUrl = process.env["DATABASE_URL"];
+
+    if(!rawUrl) {
         throw new Error("DATABASE_URL is not set");
     }
 
+    const url = normalizePostgresUrl(rawUrl);
     return postgres({ contract, url });
 }
 

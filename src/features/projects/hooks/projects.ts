@@ -44,6 +44,6 @@ export const useGetProjects = () => {
 export const useGetProjectById = (id: string) => {
     return useQuery({
         queryKey: ["project", id],
-        queryFn: () => async () => unwrapActionResult(await getProjectById(id)),
+        queryFn: async () => unwrapActionResult(await getProjectById(id)),
     });
 }

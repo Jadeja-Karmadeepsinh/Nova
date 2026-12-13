@@ -119,13 +119,25 @@ export const createMessage = async (
     type: MessageType.RESULT,
   });
 
-  await inngest.send({
-    name: "code-agent/run",
-    data: {
-      value,
+  try {
+    await inngest.send({
+      name: "code-agent/run",
+      data: {
+        value,
+        projectId,
+      },
+    });
+  } catch (error) {
+    await prisma.orm.public.Message.create({
       projectId,
-    },
-  });
+      content:
+        "Failed to start the background code generation job. Please verify Inngest is running and try again.",
+      role: MessageRole.ASSISTANT,
+      type: MessageType.ERROR,
+    }).catch(() => {});
+
+    throw error;
+  }
 
   return newMessage;
 };
@@ -162,14 +174,20 @@ export const getMessages = async (projectId: string) => {
       return message;
     }
 
+    const hasVerifiedPreview = Boolean(
+      fragment.trafficAccessToken
+    );
+
     return {
       ...message,
 
       fragments: {
         ...fragment,
 
-        // Replace the raw SandBase URL with Nova0's preview URL.
-        sandboxUrl: createPreviewUrl(fragment.id),
+        // Only expose a signed preview URL when verification succeeded and a token exists.
+        sandboxUrl: hasVerifiedPreview
+          ? createPreviewUrl(fragment.id)
+          : "",
 
         // Explicitly remove the secret from the client response.
         trafficAccessToken: null,

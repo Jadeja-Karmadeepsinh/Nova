@@ -50,11 +50,20 @@ export const getCurrentUser = async () => {
             return null;
         }
 
-        const dbUser = await prisma.orm.public.User.where({
+        let dbUser = await prisma.orm.public.User.where({
             clerkId: user.id
         })
         .select("id", "email", "name", "imageUrl", "clerkId")
         .first();
+
+        if (!dbUser) {
+            await onBoardUser();
+            dbUser = await prisma.orm.public.User.where({
+                clerkId: user.id
+            })
+            .select("id", "email", "name", "imageUrl", "clerkId")
+            .first();
+        }
 
         return dbUser;
     } catch (error) {

@@ -33,6 +33,8 @@ function FragmentCard({
   isActiveFragment: boolean;
   onFragmentClick: (fragment: ProjectFragment) => void;
 }) {
+  const hasPreview = Boolean(fragment.sandboxUrl);
+
   return (
     <button
       type="button"
@@ -51,7 +53,9 @@ function FragmentCard({
       <Code2Icon className="mt-0.5 size-4" />
       <div className="flex flex-1 flex-col">
         <span className="line-clamp-1 text-sm font-medium">{fragment.title}</span>
-        <span className="text-sm">Preview</span>
+        <span className="text-sm">
+          {hasPreview ? "Preview" : "Inspect Code"}
+        </span>
       </div>
       <ChevronRightIcon className="mt-0.5 size-4" />
     </button>
@@ -125,7 +129,7 @@ function AssistantMessage({
 
       <div className="flex flex-col gap-y-4 pl-8.5">
         <Response>{content}</Response>
-        {fragment && type === MessageType.RESULT && (
+        {fragment && (
           <FragmentCard
             fragment={fragment}
             isActiveFragment={isActiveFragment}
